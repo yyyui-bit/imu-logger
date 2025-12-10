@@ -1,0 +1,201 @@
+
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>IMU Logger (Pitch) — Chest Recorder</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial; padding:16px; }
+  h1 { font-size:1.2rem; margin-bottom:0.2rem; }
+  p { margin-top:0.2rem; color:#333; }
+  #pitch { font-size:2.4rem; font-weight:700; margin:12px 0; }
+  .btn { display:inline-block; padding:8px 12px; margin:6px 6px 6px 0; border-radius:8px; border:1px solid #444; background:#f3f3f3; cursor:pointer; }
+  .btn:active { transform:translateY(1px); }
+  #logcount { font-weight:700; }
+  small { color:#666; }
+  textarea { width:100%; height:120px; margin-top:8px; font-family:monospace; }
+  .warn { color:#a00; font-weight:700; }
+</style>
+</head>
+<body>
+<h1>IMU Logger — ピッチ（上下傾き）記録</h1>
+<p>胸にスマホを固定して歩行するときに使ってください。<br>
+「Start」を押すとログを取り始めます。終了時にCSVダウンロードできます。</p>
+
+<div>
+  <button id="permissionBtn" class="btn">iOS許可（必要なら）</button>
+  <button id="startBtn" class="btn">Start</button>
+  <button id="stopBtn" class="btn" disabled>Stop</button>
+  <button id="downloadBtn" class="btn" disabled>Download CSV</button>
+  <button id="clearBtn" class="btn">Clear</button>
+</div>
+
+<div style="margin-top:12px;">
+  <div>Pitch（β）: <span id="pitch">—</span>°</div>
+  <div>Log count: <span id="logcount">0</span></div>
+  <div><small>※PitchはDeviceOrientationEventのβ（front-back tilt）を表示しています。</small></div>
+</div>
+
+<h3>簡単手順</h3>
+<ol>
+  <li>スマホを胸（またはネックストラップ）にしっかり固定する。</li>
+  <li>このページをブラウザ（Safari/Chrome）で開く。</li>
+  <li>（iPhoneのみ）「iOS許可」を押し、表示されたら許可する。</li>
+  <li>Startを押して歩行。Stopで停止。DownloadでCSV取得。</li>
+</ol>
+
+<div style="margin-top:8px;">
+  <div class="warn">注意：室内や暗い林内でのカメラ依存機能はありませんが、センサーの精度は端末差があります。</div>
+</div>
+
+<h3>ログ（最後の数行）</h3>
+<textarea id="preview" readonly></textarea>
+
+<script>
+(function(){
+  let logs = [];
+  let running = false;
+  let lastTimestamp = null;
+  let sampleFreq = 30; // desired freq for display (not strict)
+  let lastDisplayTime = 0;
+
+  const pitchEl = document.getElementById('pitch');
+  const logcountEl = document.getElementById('logcount');
+  const previewEl = document.getElementById('preview');
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const downloadBtn = document.getElementById('downloadBtn');
+  const clearBtn = document.getElementById('clearBtn');
+  const permissionBtn = document.getElementById('permissionBtn');
+
+  let lastOrientation = {alpha:null, beta:null, gamma:null};
+  let lastAccel = {x:null,y:null,z:null};
+  let lastGyro = {x:null,y:null,z:null};
+
+  function addLog(ts, alpha,beta,gamma, ax,ay,az, gx,gy,gz) {
+    logs.push({
+      ts: ts,
+      alpha: alpha, beta: beta, gamma: gamma,
+      acc_x: ax, acc_y: ay, acc_z: az,
+      gyro_x: gx, gyro_y: gy, gyro_z: gz
+    });
+    logcountEl.textContent = logs.length;
+    if (logs.length>0) {
+      let last = logs.slice(-10).map(l=>`${l.ts.toFixed(3)}, ${l.beta===null?'':l.beta.toFixed(2)}`).join('\n');
+      previewEl.value = last;
+    }
+  }
+
+  function handleOrientation(evt) {
+    // evt.alpha (z), beta (x front-back tilt), gamma (y left-right tilt)
+    lastOrientation.alpha = evt.alpha;
+    lastOrientation.beta = evt.beta;
+    lastOrientation.gamma = evt.gamma;
+    const now = performance.now();
+    if (running) {
+      // sample at approx sampleFreq
+      if (!lastTimestamp || (now - lastTimestamp) >= (1000/sampleFreq)) {
+        lastTimestamp = now;
+        addLog(Date.now()/1000, evt.alpha, evt.beta, evt.gamma,
+               lastAccel.x, lastAccel.y, lastAccel.z,
+               lastGyro.x, lastGyro.y, lastGyro.z);
+      }
+    }
+    // update display throttled
+    if (now - lastDisplayTime > 100) {
+      lastDisplayTime = now;
+      const displayBeta = evt.beta === null ? '—' : evt.beta.toFixed(1);
+      pitchEl.textContent = displayBeta;
+    }
+  }
+
+  function handleMotion(evt) {
+    if (evt.acceleration) {
+      lastAccel.x = evt.acceleration.x;
+      lastAccel.y = evt.acceleration.y;
+      lastAccel.z = evt.acceleration.z;
+    }
+    if (evt.rotationRate) {
+      lastGyro.x = evt.rotationRate.alpha || lastGyro.x;
+      lastGyro.y = evt.rotationRate.beta || lastGyro.y;
+      lastGyro.z = evt.rotationRate.gamma || lastGyro.z;
+    }
+  }
+
+  // attach listeners
+  function startLogging() {
+    if (typeof DeviceOrientationEvent !== 'undefined') {
+      window.addEventListener('deviceorientation', handleOrientation);
+    }
+    if (typeof DeviceMotionEvent !== 'undefined') {
+      window.addEventListener('devicemotion', handleMotion);
+    }
+    running = true;
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    downloadBtn.disabled = true;
+  }
+  function stopLogging() {
+    running = false;
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    downloadBtn.disabled = logs.length===0;
+  }
+
+  startBtn.addEventListener('click', ()=>{
+    // safety: ask user to confirm short test
+    if (!confirm('Start logging? Make sure phone is fixed to your chest.')) return;
+    startLogging();
+  });
+  stopBtn.addEventListener('click', ()=> stopLogging());
+  clearBtn.addEventListener('click', ()=>{
+    if (!confirm('Clear all logs?')) return;
+    logs = []; previewEl.value=''; logcountEl.textContent='0'; downloadBtn.disabled=true;
+  });
+
+  downloadBtn.addEventListener('click', ()=>{
+    if (logs.length===0) { alert('No logs'); return; }
+    let csv = 'ts,alpha,beta,gamma,acc_x,acc_y,acc_z,gyro_x,gyro_y,gyro_z\\n';
+    logs.forEach(r=>{
+      csv += `${r.ts},${r.alpha===null?'':r.alpha},${r.beta===null?'':r.beta},${r.gamma===null?'':r.gamma},${r.acc_x===null?'':r.acc_x},${r.acc_y===null?'':r.acc_y},${r.acc_z===null?'':r.acc_z},${r.gyro_x===null?'':r.gyro_x},${r.gyro_y===null?'':r.gyro_y},${r.gyro_z===null?'':r.gyro_z}\\n`;
+    });
+    const blob = new Blob([csv], {type:'text/csv'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const fname = 'imu_log_' + (new Date()).toISOString().replace(/[:.]/g,'-') + '.csv';
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  });
+
+  // iOS permission button
+  permissionBtn.addEventListener('click', async ()=>{
+    permissionBtn.disabled = true;
+    try {
+      if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+        const rsp = await DeviceMotionEvent.requestPermission();
+        if (rsp === 'granted') {
+          alert('Permission granted. Now press Start.');
+        } else {
+          alert('Permission denied. Please enable Motion & Orientation access in Settings > Safari.');
+        }
+      } else {
+        alert('This device does not require explicit permission via JS (or not supported). If you are on iPhone Safari, ensure Settings > Safari > Motion & Orientation Access is enabled.');
+      }
+    } catch (e) {
+      alert('Error requesting permission: ' + e);
+    } finally {
+      permissionBtn.disabled = false;
+    }
+  });
+
+  // expose for debugging
+  window._imu_logs = logs;
+})();
+</script>
+</body>
+</html>
